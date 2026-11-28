@@ -23,6 +23,8 @@ Además, cada cambio de estado de un job o attempt se registra con `self.log`.
 """
 from __future__ import annotations
 
+import math
+
 import re
 import threading
 import time
@@ -258,8 +260,11 @@ class Database:
         if job["attempt_vigente"] != aid:
             return
         job["attempt_vigente"] = None
+        unstarted = sum(1 for x in self._attempts.values() if x["job_id"] == job["job_id"]
+                        and x["revoke_reason"] in (C.NEVER_STARTED, C.ARTIFACT_UNAVAILABLE))   # persistido en `attempts`
         state, job["attempts_count"], job["lost_count"] = scheduler.next_state_after_revocation(
-            reason, job["attempts_count"], job["lost_count"], self.cfg.max_attempts, self.cfg.max_lost)
+            reason, job["attempts_count"], job["lost_count"], self.cfg.max_attempts, self.cfg.max_lost,
+            unstarted, self.cfg.max_unstarted)
         job["estado"] = state
         if state in C.TERMINAL_STATES:
             job["completed_at"] = self._wall()
@@ -585,6 +590,8 @@ class Database:
                 return C.CKPT_REJECTED
             if not isinstance(metrics, dict):
                 raise bad_request("invalid_metrics", "metrics debe ser un objeto")
+            if any(isinstance(v, float) and not math.isfinite(v) for v in metrics.values()):
+                raise bad_request("invalid_metrics", "las métricas finales deben ser números finitos")
             if not self.store.has(sha256):
                 return C.CKPT_RETRY
             row = {"job_id": job["job_id"], "attempt_id": attempt_id, "batch_idx": batch_idx,
@@ -612,6 +619,8 @@ class Database:
                 return C.COMPLETE_REJECTED
             if not isinstance(metrics, dict):
                 raise bad_request("invalid_metrics", "metrics debe ser un objeto")
+            if any(isinstance(v, float) and not math.isfinite(v) for v in metrics.values()):
+                raise bad_request("invalid_metrics", "las métricas finales deben ser números finitos")
             if not self.store.has(model_sha256):
                 raise unavailable("artifact_unavailable", "el modelo final no está en el almacén")
             mid = ids.derive_model_id(job["job_id"])
