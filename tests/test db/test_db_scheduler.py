@@ -68,3 +68,10 @@ def test_pick_next_job_returns_none_when_nothing_is_eligible():
     assert S.pick_next_job([], 0, {}) is None
     assert S.pick_next_job([_job("a", 1)], 0, {"a": 10}) is None
     assert S.pick_next_job([_job("a", 1)], 0, {}, is_startable=lambda j: False) is None
+
+
+@pytest.mark.parametrize("reason", [C.NEVER_STARTED, C.ARTIFACT_UNAVAILABLE])
+def test_unstarted_attempts_have_their_own_budget(reason):
+    assert S.next_state_after_revocation(reason, 0, 0, 5, 20, unstarted_count=49, max_unstarted=50) == (C.PENDIENTE, 0, 0)
+    assert S.next_state_after_revocation(reason, 0, 0, 5, 20, unstarted_count=50, max_unstarted=50) == (C.FALLIDO, 0, 0)
+    assert S.next_state_after_revocation(reason, 0, 0, 5, 20, unstarted_count=10_000) == (C.PENDIENTE, 0, 0)   # sin tope
