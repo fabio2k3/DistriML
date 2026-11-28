@@ -81,6 +81,13 @@ def _score(estimator, task: str, X: np.ndarray, y: np.ndarray) -> float:
     return float(r2_score(y, estimator.predict(X)))
 
 
+def _require_finite(metrics: dict) -> None:
+    """Un modelo con métricas infinitas o NaN no es utilizable (y su JSON no es válido): el job falla con un mensaje claro."""
+    bad = sorted(k for k, v in metrics.items() if isinstance(v, float) and not np.isfinite(v))
+    if bad:
+        raise ValueError(f"el entrenamiento divergió: métricas no finitas ({', '.join(bad)}); reduce `lr`/`l2` o los pasos")
+
+
 def train_batch(state: dict, algorithm: str, X: np.ndarray, y: np.ndarray) -> dict:
     """Un `partial_fit` sobre el batch (X ya estandarizada). Devuelve las métricas del batch:
     {"n": filas, "score": exactitud (clasificación) o R² (regresión)}."""
@@ -90,7 +97,9 @@ def train_batch(state: dict, algorithm: str, X: np.ndarray, y: np.ndarray) -> di
         est.partial_fit(X, y, classes=np.asarray(state["classes"]))
     else:
         est.partial_fit(X, y)
-    return {"n": int(len(y)), "score": _score(est, task, X, y)}
+    metrics = {"n": int(len(y)), "score": _score(est, task, X, y)}
+    _require_finite(metrics)
+    return metrics
 
 
 def evaluate_full(state: dict, algorithm: str, X: np.ndarray, y: np.ndarray) -> dict:
@@ -100,8 +109,11 @@ def evaluate_full(state: dict, algorithm: str, X: np.ndarray, y: np.ndarray) -> 
     pred = est.predict(X)
     mse = float(np.mean((pred - y) ** 2))
     if task == "classification":
-        return {"accuracy": float(np.mean(pred == y)), "mse": mse, "n": int(len(y))}
-    return {"r2": _score(est, task, X, y), "mse": mse, "n": int(len(y))}
+        metrics = {"accuracy": float(np.mean(pred == y)), "mse": mse, "n": int(len(y))}
+    else:
+        metrics = {"r2": _score(est, task, X, y), "mse": mse, "n": int(len(y))}
+    _require_finite(metrics)
+    return metrics
 
 
 def predict(state: dict, algorithm: str, features) -> int | float:
