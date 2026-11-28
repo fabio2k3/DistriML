@@ -23,7 +23,7 @@ pueda escribir. Implementa `DBService` (`common/interfaces.py`), que es lo únic
 - **Leases:** cada attempt debe renovar su lease; confirmar un batch también cuenta como señal de vida. Si pasan `lease + margen` sin ninguna, se revoca (`WORKER_LOST`, o `NEVER_STARTED` si nunca renovó ni confirmó) y el job vuelve a `PENDIENTE`. La revisión es perezosa: se hace al inicio de las operaciones, sin hilos.
 - **Retardo de reasignación:** tras `WORKER_LOST` el job espera `min(2^pérdidas × t_sync, 60 s)`, contado desde el vencimiento del lease (no desde que la DB lo detecta).
 - **Checkpoints:** solo el attempt vigente puede confirmar batches, y en orden (`último + 1`). Un attempt revocado recibe `REJECTED`; si el binario aún no está, `RETRY`; repetir un batch ya confirmado por el mismo attempt devuelve `CONFIRMED`.
-- **Reintentos:** `max_attempts` cuenta errores reportados por workers; `max_lost` cuenta pérdidas de contacto; `NEVER_STARTED`, `ARTIFACT_UNAVAILABLE` y `CANCEL` no cuentan. Al agotar un presupuesto el job pasa a `FALLIDO`.
+- **Reintentos:** `max_attempts` cuenta errores reportados por workers; `max_lost` cuenta pérdidas de contacto; `NEVER_STARTED` y `ARTIFACT_UNAVAILABLE` comparten el tope `max_unstarted` (50 por defecto); `CANCEL` no cuenta. Al agotar un presupuesto el job pasa a `FALLIDO`.
 - **Cierre:** `complete_job` exige todos los batches confirmados y crea el modelo y su versión (`version_id` = `attempt_id`, alias `version = 1`). Repetirlo con el mismo attempt devuelve `OK` sin crear nada nuevo.
 - **Cancelación:** solo el dueño; revoca el attempt vigente con `CANCEL`; idempotente por `client_request_id`; 409 si el job ya terminó.
 - **Aislamiento:** un recurso de otro cliente se responde como inexistente (404).
