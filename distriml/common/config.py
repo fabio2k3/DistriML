@@ -29,6 +29,7 @@ class Config:
     # Reintentos por job
     max_attempts: int = 5                       # máximo de errores de entrenamiento reportados por workers
     max_lost: int = 20                          # máximo de pérdidas de contacto (lease vencido)
+    max_unstarted: int = 50                     # máximo de attempts que ni arrancaron ni encontraron su artefacto
     k_ckpt: int = 1                             # batches entre checkpoints
 
     max_dataset_bytes: int = 5 * 1024 * 1024    # tamaño máximo de un dataset subido
@@ -48,6 +49,7 @@ def load_config(**overrides) -> Config:
         "DISTRIML_POLL_MS": ("request_poll_interval_ms", int),
         "DISTRIML_MAX_ATTEMPTS": ("max_attempts", int),
         "DISTRIML_MAX_LOST": ("max_lost", int),
+        "DISTRIML_MAX_UNSTARTED": ("max_unstarted", int),
         "DISTRIML_K_CKPT": ("k_ckpt", int),
     }
     for var, (field, cast) in mapping.items():

@@ -16,9 +16,9 @@ ATTEMPT_REVOCADO = "REVOCADO"
 # Motivos de revocación
 #   WORKER_ERROR         el worker reportó un fallo de entrenamiento       -> cuenta en attempts_count (max_attempts)
 #   WORKER_LOST          lease vencido / sin contacto                      -> cuenta en lost_count (max_lost)
-#   NEVER_STARTED        el worker nunca renovó ni confirmó un batch      -> no cuenta
+#   NEVER_STARTED        el worker nunca renovó ni confirmó un batch      -> cuenta en el tope común max_unstarted
 #   CANCEL               el dueño canceló el job                          -> no cuenta
-#   ARTIFACT_UNAVAILABLE el worker no pudo obtener un artefacto           -> no cuenta
+#   ARTIFACT_UNAVAILABLE el worker no pudo obtener un artefacto           -> cuenta en el tope común max_unstarted
 WORKER_ERROR = "WORKER_ERROR"
 WORKER_LOST = "WORKER_LOST"
 NEVER_STARTED = "NEVER_STARTED"

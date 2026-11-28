@@ -28,12 +28,15 @@ def revoke_reason_for_expired(attempt_started: bool) -> str:
 
 
 def next_state_after_revocation(reason: str, attempts_count: int, lost_count: int,
-                                max_attempts: int, max_lost: int) -> tuple[str, int, int]:
+                                max_attempts: int, max_lost: int, unstarted_count: int = 0,
+                                max_unstarted: int | None = None) -> tuple[str, int, int]:
     """Devuelve (nuevo_estado_del_job, attempts_count, lost_count) tras una revocación.
 
     WORKER_ERROR  -> attempts_count + 1;  FALLIDO si attempts_count >= max_attempts, si no PENDIENTE
     WORKER_LOST   -> lost_count + 1;      FALLIDO si lost_count >= max_lost,         si no PENDIENTE
-    NEVER_STARTED / ARTIFACT_UNAVAILABLE -> PENDIENTE sin tocar contadores
+    NEVER_STARTED / ARTIFACT_UNAVAILABLE -> PENDIENTE sin tocar esos dos contadores; pero si ya van
+                  `unstarted_count` (incluido este) >= max_unstarted, FALLIDO: sin tope, un artefacto perdido o un
+                  worker que muere nada más arrancar reasignaría el job para siempre. `None` = sin tope.
     CANCEL        -> CANCELADO
     """
     if reason == C.CANCEL:
@@ -45,7 +48,8 @@ def next_state_after_revocation(reason: str, attempts_count: int, lost_count: in
         lost_count += 1
         return (C.FALLIDO if lost_count >= max_lost else C.PENDIENTE), attempts_count, lost_count
     if reason in (C.NEVER_STARTED, C.ARTIFACT_UNAVAILABLE):
-        return C.PENDIENTE, attempts_count, lost_count
+        exhausted = max_unstarted is not None and unstarted_count >= max_unstarted
+        return (C.FALLIDO if exhausted else C.PENDIENTE), attempts_count, lost_count
     raise ValueError(f"motivo de revocación desconocido: {reason!r}")
 
 
