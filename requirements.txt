@@ -1,0 +1,2 @@
+# Entorno de desarrollo (todo junto). Cada imagen usa su propio fichero en requirements/.
+-r requirements/dev.txt

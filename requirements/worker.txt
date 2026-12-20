@@ -1,0 +1,8 @@
+# Imagen del worker. numpy y scikit-learn deben coincidir con los de la imagen de la DB:
+# los checkpoints son pickles y el generador de números aleatorios debe ser el mismo.
+numpy==2.5.3
+scikit-learn==1.9.1
+httpx==0.28.1
+fastapi==0.163.2
+uvicorn[standard]==0.54.0
+pydantic==2.13.5

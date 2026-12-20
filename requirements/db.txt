@@ -1,0 +1,7 @@
+# Imagen de la DB (la inferencia carga los modelos, de ahí numpy y scikit-learn).
+numpy==2.5.3
+scikit-learn==1.9.1
+httpx==0.28.1
+fastapi==0.163.2
+uvicorn[standard]==0.54.0
+pydantic==2.13.5

@@ -1,0 +1,2 @@
+# Imagen del cliente: solo necesita HTTP.
+httpx==0.28.1
