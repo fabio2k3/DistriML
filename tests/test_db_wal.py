@@ -431,4 +431,4 @@ def test_every_acknowledged_entry_survives_kill_9(path):
 
 
 def test_module_still_exposes_the_operation_names():
-    assert walmod.GAP_CLOSED in OPS and len(set(OPS)) == len(OPS) == 11
+    assert walmod.GAP_CLOSED in OPS and len(set(OPS)) == len(OPS) == 12 and walmod.MODEL_VERSION_DELETED in OPS
