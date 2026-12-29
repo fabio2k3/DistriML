@@ -192,6 +192,19 @@ class Assigner:
                             _short(attempt_id))
                 self._revoke(a, C.ARTIFACT_UNAVAILABLE)
 
+    def revoke_for_cancel(self, job_id: str) -> None:
+        """Revoca (motivo CANCEL) el attempt vigente de un job que su dueño cancela. No cuenta en ningún tope. Si no
+        hay attempt vigente no hace nada. El nodo escribe después JOB_CANCELLED."""
+        with self._lock:
+            self.reap()
+            job = self._state.job(job_id)
+            aid = job["attempt_vigente"] if job else None
+            if aid is not None:
+                self._write.as_ca(W.ATTEMPT_REVOKED, {"job_id": job_id, "attempt_id": aid, "reason": C.CANCEL})
+                self._forget(aid)
+                log.info("attempt %s revocado (CANCEL): job %s", _short(aid), _short(job_id))
+            self._not_before_ms.pop(job_id, None)
+
     def reap(self) -> None:
         """Revoca los attempts cuyo lease venció (plazo = último renew + lease + margen). Se llama al inicio de
         cada operación de worker y periódicamente desde el nodo."""
