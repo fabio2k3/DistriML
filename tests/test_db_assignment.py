@@ -147,17 +147,102 @@ def test_a_job_whose_dataset_is_not_in_the_store_waits_until_it_is(tmp_path):
     assert rig.a.request_job("w2").job_id == jid
 
 
-def test_a_job_whose_starting_checkpoint_is_not_in_the_store_waits_instead_of_restarting_from_zero(rig):
+def fail_after(rig, worker, asg, upto):
+    rig.train(worker, asg, upto)
+    rig.a.report_failure(worker, asg.attempt_id, "boom")
+
+
+def lost_entries(rig):
+    return [e for e in rig.on_disk() if e.op == W.ATTEMPT_REVOKED and "lost_batch" in e.payload]
+
+
+def test_a_lost_starting_checkpoint_makes_the_job_retreat_to_the_last_one_that_survives(rig):
     jid = rig.add_job(total=5)
     asg = rig.a.request_job("w1")
-    rig.train("w1", asg, 2)
-    rig.a.report_failure("w1", asg.attempt_id, "boom")
-    base_sha = rig.state.batch(jid, 2)["checkpoint_sha256"]
-    rig.store.delete(base_sha)                                            # el artefacto de partida se perdió
-    assert rig.a.request_job("w2") is None and rig.job(jid)["estado"] == C.PENDIENTE
-    rig.put(f"ckpt-{asg.attempt_id}-2".encode())                          # reaparece
+    fail_after(rig, "w1", asg, 3)
+    sha = {k: rig.state.batch(jid, k)["checkpoint_sha256"] for k in (1, 2, 3)}
+    rig.store.delete(sha[3])                                              # el artefacto de partida se perdió
     again = rig.a.request_job("w2")
-    assert (again.next_batch, again.checkpoint_sha256) == (3, base_sha)
+    assert (again.next_batch, again.checkpoint_sha256) == (3, sha[2])      # no espera ni empieza de cero
+    assert rig.job(jid)["last_confirmed_batch"] == 2
+    (lost,) = lost_entries(rig)
+    assert (lost.payload["attempt_id"], lost.payload["lost_batch"], lost.payload["reason"]) == (
+        asg.attempt_id, 3, C.ARTIFACT_UNAVAILABLE)
+    assert [b["batch_idx"] for b in rig.state.batches(jid)] == [1, 2]
+    j = rig.job(jid)
+    assert (j["attempts_count"], j["lost_count"], j["unstarted_count"]) == (1, 0, 0)    # solo cuenta el error del worker
+
+
+def test_the_retreat_goes_back_across_several_lost_checkpoints_and_attempts(rig):
+    jid = rig.add_job(total=6)
+    first = rig.a.request_job("w1")
+    fail_after(rig, "w1", first, 2)
+    second = rig.a.request_job("w2")
+    assert second.next_batch == 3
+    fail_after(rig, "w2", second, 4)
+    sha = {k: rig.state.batch(jid, k)["checkpoint_sha256"] for k in (2, 3, 4)}
+    rig.store.delete(sha[4])
+    rig.store.delete(sha[3])
+    third = rig.a.request_job("w3")
+    assert (third.next_batch, third.checkpoint_sha256) == (3, sha[2])
+    assert len(lost_entries(rig)) == 2
+    assert rig.job(jid)["last_confirmed_batch"] == 2
+    rig.train("w3", third, 6)
+    assert rig.finish("w3", third) == C.COMPLETE_OK
+    assert rig.job(jid)["estado"] == C.COMPLETADO
+
+
+def test_if_no_checkpoint_survives_the_job_starts_again_from_zero(rig):
+    jid = rig.add_job(total=4)
+    asg = rig.a.request_job("w1")
+    fail_after(rig, "w1", asg, 2)
+    for k in (1, 2):
+        rig.store.delete(rig.state.batch(jid, k)["checkpoint_sha256"])
+    again = rig.a.request_job("w2")
+    assert (again.next_batch, again.checkpoint_sha256) == (1, None)
+    assert rig.job(jid)["last_confirmed_batch"] == 0 and rig.state.batches(jid) == []
+
+
+def test_an_artifact_that_is_still_there_causes_no_retreat(rig):
+    jid = rig.add_job(total=4)
+    asg = rig.a.request_job("w1")
+    fail_after(rig, "w1", asg, 2)
+    again = rig.a.request_job("w2")
+    assert again.next_batch == 3 and lost_entries(rig) == []
+
+
+def test_if_the_retreat_cannot_be_recorded_the_request_returns_instead_of_looping(rig, monkeypatch):
+    jid = rig.add_job(total=4)
+    asg = rig.a.request_job("w1")
+    fail_after(rig, "w1", asg, 2)
+    rig.store.delete(rig.state.batch(jid, 2)["checkpoint_sha256"])
+    monkeypatch.setattr(rig.write, "as_ca", lambda *a, **k: None)         # la escritura "no tiene efecto"
+    assert rig.a.request_job("w2") is None                                 # el job espera; no se queda en bucle
+
+
+def test_the_retreat_survives_a_restart_and_is_not_written_twice(rig):
+    jid = rig.add_job(total=5)
+    asg = rig.a.request_job("w1")
+    fail_after(rig, "w1", asg, 3)
+    rig.store.delete(rig.state.batch(jid, 3)["checkpoint_sha256"])
+    rig.a.request_job("w2")
+    rig.a.report_failure("w2", rig.state.job(jid)["attempt_vigente"], "boom")
+    rig.boot()
+    rig.clock[0] += 10 * SYNC
+    again = rig.a.request_job("w3")
+    assert again.next_batch == 3 and len(lost_entries(rig)) == 1
+    assert rig.job(jid)["last_confirmed_batch"] == 2
+
+
+def test_a_worker_that_cannot_fetch_an_artifact_the_db_still_has_gets_a_retry_not_a_retreat(rig):
+    jid = rig.add_job(total=4)
+    asg = rig.a.request_job("w1")
+    fail_after(rig, "w1", asg, 2)
+    again = rig.a.request_job("w2")
+    rig.a.report_unavailable("w2", again.attempt_id, again.checkpoint_sha256)
+    assert lost_entries(rig) == [] and rig.job(jid)["unstarted_count"] == 1
+    rig.clock[0] += 10 * SYNC
+    assert rig.a.request_job("w3").next_batch == 3
 
 
 def test_a_failed_wal_write_leaves_the_job_pending_and_the_error_reaches_the_worker(tmp_path):
