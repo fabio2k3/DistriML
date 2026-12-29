@@ -96,6 +96,7 @@ class Assigner:
             self.reap()
             pending = []
             for job in self._state.pending_jobs():
+                job = self._retreat_over_lost_checkpoints(job)
                 if self._exhausted(job):                    # tope superado sin que nadie escribiera JOB_FAILED
                     self._fail(job["job_id"], "presupuesto de reintentos agotado")
                 else:
@@ -261,6 +262,28 @@ class Assigner:
         """Algún presupuesto de reintentos agotado, sobre los contadores derivados del conjunto de revocaciones."""
         return (job["attempts_count"] >= self.cfg.max_attempts or job["lost_count"] >= self.cfg.max_lost
                 or job["unstarted_count"] >= self.cfg.max_unstarted)
+
+    def _retreat_over_lost_checkpoints(self, job: dict) -> dict:
+        """Si el checkpoint desde el que continuaría el job ya no está disponible, el job retrocede al último que sí
+        lo está (o a empezar de cero si no queda ninguno), en lugar de esperar indefinidamente.
+
+        El retroceso es un hecho del WAL, no una edición del estado: se escribe ATTEMPT_REVOKED{ARTIFACT_UNAVAILABLE,
+        lost_batch = k} sobre el attempt dueño del batch k, que invalida ese batch y los suyos posteriores y deja la
+        cadena en k - 1 en todas las DBs. Se repite mientras el nuevo punto de partida también falte; cada vuelta
+        acorta la cadena, así que termina. No gasta presupuesto de reintentos.
+
+        TODO(WD-9, Hito 2): "no disponible" será "ninguna DB alcanzable lo tiene tras intentar recuperarlo"; con una
+        sola DB basta con que falte en el almacén local."""
+        while job["base"] is not None and not self._store.has(job["base"]["checkpoint_sha256"]):
+            base = job["base"]
+            self._write.as_ca(W.ATTEMPT_REVOKED, {"job_id": job["job_id"], "attempt_id": base["attempt_id"],
+                                                  "reason": C.ARTIFACT_UNAVAILABLE, "lost_batch": base["batch_idx"]})
+            log.warning("job %s: se perdió el checkpoint %d del attempt %s; retrocede", _short(job["job_id"]),
+                        base["batch_idx"], _short(base["attempt_id"]))
+            job = next(j for j in self._state.pending_jobs() if j["job_id"] == job["job_id"])
+            if job["base"] == base:                                # no avanzó: no se entra en bucle
+                break
+        return job
 
     def _fail(self, job_id: str, why: str) -> None:
         self._write.as_ca(W.JOB_FAILED, {"job_id": job_id})
