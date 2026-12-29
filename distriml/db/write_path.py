@@ -107,6 +107,8 @@ class WritePath:
             found = self._lookup(op, full, key)              # un reintento concurrente ya pudo escribirla
             if found is not None:
                 return self._wal.get(found), False
+            if self._current_ca() != self.node_id:                # sin lease vigente (o ya no somos el CA): no se escribe
+                raise unavailable("no_ca", "esta DB no es el coordinador con lease vigente")
             r0 = frozenset(self._reachable()) | {self.node_id}   # R0 queda fijado aquí, en la admisión
             if len(r0) > 1:
                 raise NotImplementedError("WALAppend a R0")      # TODO(DB-5, Hito 2): varias DBs
