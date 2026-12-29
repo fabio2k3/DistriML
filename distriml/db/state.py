@@ -454,6 +454,14 @@ class DerivedState:
             a = next((a for a in j["attempts"] if a["attempt_id"] == attempt_id), None) if j else None
             return copy.deepcopy(a)
 
+    def active_attempts(self) -> list[dict]:
+        """Los attempts ACTIVOS de todos los jobs (forma de `attempt`), en orden de creación. Lo usa el CA al
+        arrancar para dar un plazo de lease nuevo a los attempts que sus workers pudieron no renovar mientras la DB
+        estaba caída."""
+        with self._lock:
+            rows = [a for j in self._jobs.values() for a in j["attempts"] if a["estado"] == C.ATTEMPT_ACTIVO]
+            return copy.deepcopy(sorted(rows, key=lambda a: (a["created_at"], a["attempt_id"])))
+
     def batches(self, job_id: str, include_discarded: bool = False) -> list[dict]:
         """Batches del job: {"job_id", "attempt_id", "batch_idx", "checkpoint_sha256", "metrics", "estado",
         "entry_id"}. Por defecto solo los canónicos (la cadena del attempt ganador), ordenados por batch_idx."""
