@@ -20,7 +20,11 @@ reconocer los reintentos):
     JOB_CREATED            job_id, client_id, dataset_id, model_def_id, hyperparams (ya mezclados con los por
                            defecto), total_batches; opcional: client_request_id
     JOB_ASSIGNED           job_id, attempt_id, worker_id, lease_duration_ms, base ([attempt_id, batch] o null)
-    ATTEMPT_REVOKED        job_id, attempt_id, reason (una de constants.REVOKE_REASONS)
+    ATTEMPT_REVOKED        job_id, attempt_id, reason (una de constants.REVOKE_REASONS); opcional: lost_batch (k >= 1,
+                           solo con reason ARTIFACT_UNAVAILABLE): el checkpoint k de ESE attempt dejó de estar
+                           disponible, así que los batches k, k+1... del attempt que el CA ya conocía al escribir la
+                           entrada (los causalmente anteriores) dejan de valer y la cadena retrocede al batch k - 1.
+                           No cuenta en ningún presupuesto de reintentos.
     BATCH_CONFIRMED        job_id, attempt_id, batch_idx (desde 1), checkpoint_sha256, metrics
     JOB_COMPLETED          job_id, attempt_id, model_sha256, metrics   (el modelo es UUIDv5(job_id); su versión es
                            el attempt_id, así que dos finalizaciones del mismo job no chocan de clave)
@@ -69,7 +73,8 @@ _SCHEMA: dict[str, dict[str, str]] = {
     W.GAP_CLOSED: {"leader_id": "str", "incarnation": "str", "from_counter": "pos", "to_counter": "pos"},
     W.ARTIFACT_GC: {"sha256": "list"},
 }
-_OPTIONAL = {"at": "int", "key": "str", "client_request_id": "str", "address": "str", "class_names": "list"}
+_OPTIONAL = {"at": "int", "key": "str", "client_request_id": "str", "address": "str", "class_names": "list",
+             "lost_batch": "pos"}
 _JOB_OPS = (W.JOB_CREATED, W.JOB_ASSIGNED, W.ATTEMPT_REVOKED, W.BATCH_CONFIRMED, W.JOB_COMPLETED, W.JOB_FAILED,
             W.JOB_CANCELLED)
 _TERMINAL_OF = {W.JOB_CANCELLED: C.CANCELADO, W.JOB_FAILED: C.FALLIDO, W.JOB_COMPLETED: C.COMPLETADO}
@@ -116,6 +121,9 @@ def payload_error(op: str, payload: dict) -> str | None:
     for name, kind in _OPTIONAL.items():
         if name not in schema and payload.get(name) is not None and not _kind_ok(payload[name], kind):
             return f"el campo opcional {name!r} no es válido ({kind})"
+    if payload.get("lost_batch") is not None and (op != W.ATTEMPT_REVOKED
+                                                  or payload["reason"] != C.ARTIFACT_UNAVAILABLE):
+        return "lost_batch solo va en ATTEMPT_REVOKED con reason ARTIFACT_UNAVAILABLE"
     if op == W.GAP_CLOSED and payload["from_counter"] > payload["to_counter"]:
         return "from_counter no puede superar a to_counter"
     return None
@@ -287,11 +295,17 @@ class DerivedState:
             if e.op in _TERMINAL_OF:
                 terminals.append((_TERMINAL_OF[e.op], e))
 
-        # Batches válidos: salvo que exista una revocación del attempt causalmente ANTERIOR al batch.
+        # Batches válidos: salvo que exista una revocación del attempt causalmente ANTERIOR al batch, o una
+        # revocación con `lost_batch = k` que el CA escribió DESPUÉS de conocer el batch (causalmente posterior) y
+        # que cubre su índice (>= k): su checkpoint ya no está disponible, igual que los siguientes.
         valid_batches: dict[str, dict[int, WALEntry]] = {}
         for aid, es in batch_entries.items():
             for b in es:
-                if any(vclock.happened_before(r.vc, b.vc) for r in revokes.get(aid, [])):
+                rs = revokes.get(aid, [])
+                if any(vclock.happened_before(r.vc, b.vc) for r in rs):
+                    continue
+                if any(r.payload.get("lost_batch") is not None and b.payload["batch_idx"] >= r.payload["lost_batch"]
+                       and vclock.happened_before(b.vc, r.vc) for r in rs):
                     continue
                 valid_batches.setdefault(aid, {}).setdefault(b.payload["batch_idx"], b)   # duplicados: la de menor tie
 
@@ -322,7 +336,11 @@ class DerivedState:
         # Razón de revocación por attempt: la de su revocación de menor tie.
         reasons = {aid: rs[0].payload["reason"] for aid, rs in revokes.items()}
         counts = {"attempts_count": 0, "lost_count": 0, "unstarted_count": 0}
-        for reason in reasons.values():
+        for rs in revokes.values():                              # las de `lost_batch` retroceden la cadena, no penalizan
+            plain = [r for r in rs if r.payload.get("lost_batch") is None]
+            if not plain:
+                continue
+            reason = plain[0].payload["reason"]
             if reason == C.WORKER_ERROR:
                 counts["attempts_count"] += 1
             elif reason == C.WORKER_LOST:
