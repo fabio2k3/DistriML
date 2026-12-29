@@ -189,6 +189,19 @@ def test_without_a_coordinator_the_write_is_a_503_no_ca_and_writes_nothing(tmp_p
     assert env.on_disk() == []
 
 
+def test_as_ca_also_refuses_when_this_node_is_not_the_coordinator_with_a_lease(tmp_path):
+    ca = [NODE]
+    env = Env(tmp_path, current_ca=lambda: ca[0])
+    env.wp.as_ca(W.JOB_CANCELLED, {"job_id": "j"}, key="k1")
+    for other in (None, "db-0"):
+        ca[0] = other
+        with pytest.raises(ContractError) as err:
+            env.wp.as_ca(W.JOB_CANCELLED, {"job_id": "j2"}, key="k2")
+        assert (err.value.status, err.value.reason) == (503, "no_ca")
+    assert len(env.on_disk()) == 1
+    assert env.wp.as_ca(W.JOB_CANCELLED, {"job_id": "j"}, key="k1").entry_id == (NODE, INC, 1)   # un reintento sí
+
+
 def test_a_retry_is_answered_even_when_there_is_no_coordinator_any_more(tmp_path):
     ca = ["db-1"]
     env = Env(tmp_path, current_ca=lambda: ca[0])
