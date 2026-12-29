@@ -32,7 +32,7 @@ Parámetros (en `common/config.py`): `T_sync` 2 s, `T_fail` 6 s, `T_confirm` 4 s
 | `state.py` | `DerivedState`: tablas derivadas del conjunto de entradas | DB-2 | por hacer |
 | `merge.py` | Reglas de reconciliación por dominio | DB-3 | por hacer |
 | `sync.py` | `EntrySet` (hash de conjunto) y `SyncLoop` (ronda de sincronización) | DB-4 | por hacer |
-| `write_path.py` | `WritePath`: admisión, `R0`, `WALAppend`, confirmación por mayoría | DB-5 | por hacer |
+| `write_path.py` | `WritePath`: admisión, `R0`, `WALAppend`, confirmación por mayoría | DB-5 | **parcial**: una sola DB (Hito 1); falta `R0` y mayoría (Hito 2) |
 | `membership.py` | `Reachability`: alcanzabilidad local y estados `FAILED` / `CATCHING_UP` | DB-6 | por hacer |
 | `lease.py` | `LeaseHolder` y `LeasePromises` | DB-7 | por hacer |
 | `election.py` | `Election`: quién es el coordinador, relevo y gracia | DB-8 | por hacer |
