@@ -100,19 +100,29 @@ def _kind_ok(value, kind: str) -> bool:
     return False
 
 
-def _well_formed(entry: WALEntry) -> bool:
-    schema = _SCHEMA.get(entry.op)
+def payload_error(op: str, payload: dict) -> str | None:
+    """Por qué un payload no es válido para la operación (texto breve), o None si lo es. Una entrada inválida se
+    guarda pero no tiene efecto, así que el camino de escritura la rechaza ANTES de escribirla."""
+    schema = _SCHEMA.get(op)
     if schema is None:
-        return False
-    payload = entry.payload
-    if any(name not in payload or not _kind_ok(payload[name], kind) for name, kind in schema.items()):
-        return False
-    if any(payload.get(name) is not None and not _kind_ok(payload[name], kind)
-           for name, kind in _OPTIONAL.items() if name not in schema):
-        return False
-    if entry.op == W.GAP_CLOSED and payload["from_counter"] > payload["to_counter"]:
-        return False
-    return True
+        return f"operación desconocida: {op!r}"
+    if not isinstance(payload, dict):
+        return "el payload debe ser un diccionario"
+    for name, kind in schema.items():
+        if name not in payload:
+            return f"falta el campo {name!r}"
+        if not _kind_ok(payload[name], kind):
+            return f"el campo {name!r} no es válido ({kind})"
+    for name, kind in _OPTIONAL.items():
+        if name not in schema and payload.get(name) is not None and not _kind_ok(payload[name], kind):
+            return f"el campo opcional {name!r} no es válido ({kind})"
+    if op == W.GAP_CLOSED and payload["from_counter"] > payload["to_counter"]:
+        return "from_counter no puede superar a to_counter"
+    return None
+
+
+def _well_formed(entry: WALEntry) -> bool:
+    return payload_error(entry.op, entry.payload) is None
 
 
 def _tie(entry: WALEntry) -> tuple:
