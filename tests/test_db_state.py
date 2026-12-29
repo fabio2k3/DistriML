@@ -11,7 +11,7 @@ import pytest
 
 from distriml.common import constants as C
 from distriml.db import wal as W
-from distriml.db.state import REVOKED_BY_MERGE, DerivedState
+from distriml.db.state import REVOKED_BY_MERGE, DerivedState, payload_error
 from distriml.db.wal import WALEntry, WALStore
 from tests.helpers.wal_sim import (CLIENT, OTHER_CLIENT, SimNode, assign, batch, complete, dataset, delete_version,
                                    job, member, model_id_of, revoke)
@@ -751,3 +751,110 @@ def test_the_fuzz_worlds_cover_the_interesting_cases():
         seen["conflicts"] += bool(snap["conflicts"])
         seen["invalid"] += bool(snap["invalid"])
     assert all(count >= 5 for count in seen.values()), seen
+
+
+# ------------------------------------------------------------------------------------------ retroceso por checkpoint perdido
+def _lost_scenario():
+    """a1 confirmó 1..3; el CA descubre que el checkpoint 3 ya no está y escribe lost_batch=3; después a2 continúa
+    desde el batch 2 de a1. Devuelve (entradas, el nodo que las escribió)."""
+    n = SimNode()
+    es = [n.create(W.JOB_CREATED, job(total=6)), n.create(W.JOB_ASSIGNED, assign("a1")),
+          n.create(W.BATCH_CONFIRMED, batch("a1", 1)), n.create(W.BATCH_CONFIRMED, batch("a1", 2)),
+          n.create(W.BATCH_CONFIRMED, batch("a1", 3)),
+          n.create(W.ATTEMPT_REVOKED, revoke("a1", C.WORKER_ERROR))]
+    es.append(n.create(W.ATTEMPT_REVOKED, revoke("a1", C.ARTIFACT_UNAVAILABLE, lost_batch=3)))
+    es += [n.create(W.JOB_ASSIGNED, assign("a2", base=("a1", 2))), n.create(W.BATCH_CONFIRMED, batch("a2", 3))]
+    return es, n
+
+
+def test_a_lost_checkpoint_invalidates_that_batch_and_the_later_ones_known_to_the_coordinator():
+    es, _ = _lost_scenario()
+    state = build(*es)
+    assert sorted((b["attempt_id"], b["batch_idx"]) for b in state.batches(JID, include_discarded=True)) == [
+        ("a1", 1), ("a1", 2), ("a2", 3)]
+    assert [(b["attempt_id"], b["batch_idx"]) for b in state.batches(JID)] == [("a1", 1), ("a1", 2), ("a2", 3)]
+    assert state.job(JID)["last_confirmed_batch"] == 3 and state.job(JID)["attempt_vigente"] == "a2"
+
+
+def test_after_a_lost_checkpoint_the_pending_job_continues_from_the_previous_one():
+    es, _ = _lost_scenario()
+    pending = build(*es[:7]).pending_jobs()
+    (j,) = pending
+    assert j["next_batch"] == 3 and j["base"] == {"attempt_id": "a1", "batch_idx": 2,
+                                                  "checkpoint_sha256": "a1-2".ljust(64, "0")}
+
+
+def test_the_retreat_gives_the_same_state_in_any_arrival_order():
+    es, _ = _lost_scenario()
+    reference = build(*es).snapshot()
+    rng = random.Random(7)
+    for _ in range(40):
+        shuffled = list(es)
+        rng.shuffle(shuffled)
+        assert build(*shuffled).snapshot() == reference
+
+
+def test_a_batch_of_the_same_attempt_that_the_coordinator_did_not_know_about_survives_the_retreat():
+    n, other = SimNode("db-1"), SimNode("db-2")
+    es = [n.create(W.JOB_CREATED, job(total=6)), n.create(W.JOB_ASSIGNED, assign("a1")),
+          n.create(W.BATCH_CONFIRMED, batch("a1", 1))]
+    other.receive(*es)
+    lost = n.create(W.ATTEMPT_REVOKED, revoke("a1", C.ARTIFACT_UNAVAILABLE, lost_batch=1))
+    unseen = other.create(W.BATCH_CONFIRMED, batch("a1", 2))             # concurrente con la pérdida
+    state = build(*es, lost, unseen)
+    assert [b["batch_idx"] for b in state.batches(JID, include_discarded=True)] == [2]
+
+
+def test_a_retreat_only_covers_indices_from_lost_batch_upwards():
+    es, _ = _lost_scenario()
+    kept = [b["batch_idx"] for b in build(*es).batches(JID, include_discarded=True) if b["attempt_id"] == "a1"]
+    assert kept == [1, 2]
+
+
+def test_a_lost_checkpoint_revocation_does_not_spend_the_retry_budget():
+    es, _ = _lost_scenario()
+    j = build(*es).job(JID)
+    assert (j["attempts_count"], j["lost_count"], j["unstarted_count"]) == (1, 0, 0)
+    n = SimNode()
+    only_lost = [n.create(W.JOB_CREATED, job()), n.create(W.JOB_ASSIGNED, assign("a1")),
+                 n.create(W.BATCH_CONFIRMED, batch("a1", 1)),
+                 n.create(W.ATTEMPT_REVOKED, revoke("a1", C.ARTIFACT_UNAVAILABLE, lost_batch=1))]
+    j = build(*only_lost).job(JID)
+    assert (j["attempts_count"], j["lost_count"], j["unstarted_count"]) == (0, 0, 0)
+    assert j["attempts"][0]["revoke_reason"] == C.ARTIFACT_UNAVAILABLE
+
+
+def test_an_ordinary_artifact_unavailable_revocation_still_counts_once():
+    n = SimNode()
+    es = [n.create(W.JOB_CREATED, job()), n.create(W.JOB_ASSIGNED, assign("a1")),
+          n.create(W.ATTEMPT_REVOKED, revoke("a1", C.ARTIFACT_UNAVAILABLE))]
+    assert build(*es).job(JID)["unstarted_count"] == 1
+
+
+@pytest.mark.parametrize("extra,valid", [
+    ({"reason": C.ARTIFACT_UNAVAILABLE, "lost_batch": 2}, True),
+    ({"reason": C.ARTIFACT_UNAVAILABLE, "lost_batch": None}, True),
+    ({"reason": C.ARTIFACT_UNAVAILABLE, "lost_batch": 0}, False),
+    ({"reason": C.ARTIFACT_UNAVAILABLE, "lost_batch": True}, False),
+    ({"reason": C.ARTIFACT_UNAVAILABLE, "lost_batch": "2"}, False),
+    ({"reason": C.WORKER_LOST, "lost_batch": 2}, False),
+    ({"reason": C.CANCEL, "lost_batch": 1}, False),
+])
+def test_lost_batch_is_only_valid_with_artifact_unavailable_and_a_positive_index(extra, valid):
+    payload = {"job_id": JID, "attempt_id": "a1", **extra}
+    assert (payload_error(W.ATTEMPT_REVOKED, payload) is None) is valid
+
+
+def test_lost_batch_on_another_op_is_invalid():
+    assert payload_error(W.JOB_FAILED, {"job_id": JID, "lost_batch": 1}) is not None
+
+
+def test_when_an_attempt_has_several_ordinary_revocations_the_earliest_one_is_the_one_that_counts():
+    n = SimNode()
+    es = [n.create(W.JOB_CREATED, job()), n.create(W.JOB_ASSIGNED, assign("a1")),
+          n.create(W.ATTEMPT_REVOKED, revoke("a1", C.WORKER_ERROR)),
+          n.create(W.ATTEMPT_REVOKED, revoke("a1", C.WORKER_LOST)),
+          n.create(W.ATTEMPT_REVOKED, revoke("a1", C.ARTIFACT_UNAVAILABLE, lost_batch=1))]
+    j = build(*es).job(JID)
+    assert (j["attempts_count"], j["lost_count"], j["unstarted_count"]) == (1, 0, 0)
+    assert j["attempts"][0]["revoke_reason"] == C.WORKER_ERROR
