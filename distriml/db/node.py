@@ -35,6 +35,9 @@ from distriml.db.assignment import Assigner
 from distriml.db.state import DerivedState
 from distriml.db.wal import EntryId, WALStore
 from distriml.db.write_path import WritePath
+from distriml.common.messages import Role
+from distriml.common.transport import PeerClient
+from distriml.db.sync import EntrySet, SyncLoop, SyncService
 from distriml.discovery.discovery import Discovery
 
 log = get_logger("db")
@@ -59,7 +62,8 @@ def page(rows: list[dict], key: str, limit, cursor: str | None) -> list[dict]:
 
 class DBNode:
     def __init__(self, cfg: Config, discovery: Discovery, *, store: ArtifactStore | None = None,
-                 inference=None, clock: Callable[[], int] | None = None, now_ms: Callable[[], int] | None = None):
+                 inference=None, clock: Callable[[], int] | None = None, now_ms: Callable[[], int] | None = None,
+                 transport=None):
         """`store`, `inference`, `clock` y `now_ms` se inyectan en las pruebas; por defecto el almacén cuelga de
         `cfg.data_dir`, no hay inferencia (WD-10) y los relojes son los del sistema."""
         self.cfg = cfg
@@ -77,6 +81,13 @@ class DBNode:
         self.state.apply_many(entries)
         self.write = WritePath(self.node_id, self.incarnation, self.wal, self.state, now_ms=now_ms)
         self.assigner = Assigner(cfg, self.write, self.state, self.store, clock=clock)
+        # Sincronización entre DBs (DB-4). El conjunto se mantiene al día con cada entrada nueva del WAL.
+        self.entries = EntrySet(entries)
+        self.wal.subscribe(self.entries.add)
+        self.sync = SyncService(self.node_id, self.incarnation, self.wal, self.state, self.entries,
+                                observe=self.write.observe)
+        self.sync_loop = SyncLoop(self.sync, self._db_peers, transport if transport is not None else PeerClient(),
+                                  clock=clock, t_sync_ms=cfg.t_sync_ms)
         self._lock = threading.RLock()
         self._running = False
         log.info("nodo %s (incarnation %s): %d entradas en el WAL", self.node_id, short(self.incarnation), len(entries))
@@ -84,13 +95,18 @@ class DBNode:
     def start(self) -> None:
         with self._lock:
             self._running = True
-        log.info("nodo %s listo (una sola DB: es su propio coordinador)", self.node_id)
+        self.sync_loop.start()
+        log.info("nodo %s listo", self.node_id)
 
     def stop(self) -> None:
+        self.sync_loop.stop()
         with self._lock:
             self._running = False
             self.wal.close()
         log.info("nodo %s detenido", self.node_id)
+
+    def _db_peers(self) -> list:
+        return [p for p in self.discovery.peers(Role.DB) if p.node_id != self.node_id]
 
     # ------------------------------------------------------------------------------------------ común
     def ping(self) -> dict:
