@@ -28,19 +28,19 @@ Parámetros (en `common/config.py`): `T_sync` 2 s, `T_fail` 6 s, `T_confirm` 4 s
 | `quorum.py` | `quorum(n) = n // 2 + 1` | — | **hecho** |
 | `vclock.py` | Relojes vectoriales: `merge`, `leq`, `happened_before`, `concurrent`, `weight`, `tie_key` | — | **hecho** |
 | `scheduler.py` | Reglas puras de asignación: leases, retroceso, presupuestos de reintentos | — | **hecho** (viene del prototipo) |
-| `wal.py` | `WALEntry` y `WALStore`: formato de una entrada y almacenamiento en disco | DB-1 | por hacer |
-| `state.py` | `DerivedState`: tablas derivadas del conjunto de entradas | DB-2 | por hacer |
-| `merge.py` | Reglas de reconciliación por dominio | DB-3 | por hacer |
+| `wal.py` | `WALEntry` y `WALStore`: formato de una entrada y almacenamiento en disco | DB-1 | **hecho** |
+| `state.py` | `DerivedState`: tablas derivadas del conjunto de entradas | DB-2 | **hecho** |
+| `merge.py` | Reglas de reconciliación por dominio | DB-3 | **hecho** |
 | `sync.py` | `EntrySet` (hash de conjunto) y `SyncLoop` (ronda de sincronización) | DB-4 | por hacer |
-| `write_path.py` | `WritePath`: admisión, `R0`, `WALAppend`, confirmación por mayoría | DB-5 | por hacer |
+| `write_path.py` | `WritePath`: admisión, `R0`, `WALAppend`, confirmación por mayoría | DB-5 | **parcial**: una sola DB (Hito 1); falta `R0` y mayoría (Hito 2) |
 | `membership.py` | `Reachability`: alcanzabilidad local y estados `FAILED` / `CATCHING_UP` | DB-6 | por hacer |
 | `lease.py` | `LeaseHolder` y `LeasePromises` | DB-7 | por hacer |
 | `election.py` | `Election`: quién es el coordinador, relevo y gracia | DB-8 | por hacer |
 | `read_path.py` | `ReadPath`: lecturas locales y lecturas consistentes | DB-9 | por hacer |
-| `assignment.py` | `Assigner`: registro de workers, jobs, leases, checkpoints, `reap` | DB-10 | por hacer |
-| `node.py` | `DBNode`: ensambla todas las piezas y ofrece `DBService` completo | DB-13 | por hacer |
-| `peer_api.py` | `create_db_app`: rutas HTTP (cliente, worker, artefactos, `/peer/*`) | DB-14 | por hacer |
-| `main.py` | Punto de entrada: `python -m distriml.db.main` | DB-14 | por hacer |
+| `assignment.py` | `Assigner`: registro de workers, jobs, leases, checkpoints, `reap` | DB-10 | **hecho** (Hito 1) |
+| `node.py` | `DBNode`: ensambla todas las piezas y ofrece `DBService` completo | DB-13 | **hecho** |
+| `peer_api.py` | `create_db_app`: rutas HTTP (cliente, worker, artefactos, `/peer/*`) | DB-14 | **hecho** |
+| `main.py` | Punto de entrada: `python -m distriml.db.main` | DB-14 | **hecho** |
 | `peer_protocol.py` | Mensajes entre DBs (`Digest`, `Summary`, `PushPull`, `WALAppend`, `LeaseRequest`, `VoteRequest`) | — | definidos |
 | `artifact_replication.py` | `ArtifactReplicator`: replicar un artefacto a la mayoría de `R0` | WD-9 | por hacer |
 | `inference.py` | `InferenceService`: inferencia sobre modelos propios y estadísticas | WD-10 | por hacer |

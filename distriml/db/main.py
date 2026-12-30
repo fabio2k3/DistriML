@@ -8,9 +8,47 @@ Añadir un proceso de estos añade una DB; no hay un número fijo.
 """
 from __future__ import annotations
 
+import os
+import threading
+
+from distriml.common.bootstrap import load_identity, run_until_signal, serve
+from distriml.common.config import load_config
+from distriml.common.log import get_logger, setup_logging
+from distriml.common.messages import Role
+from distriml.common.transport import PeerClient
+from distriml.db.node import DBNode
+from distriml.db.peer_api import create_db_app
+from distriml.discovery.discovery import Discovery
+
 
 def main() -> None:
-    raise NotImplementedError   # TODO(DB-14)
+    cfg = load_config()
+    setup_logging(cfg.log_level)
+    log = get_logger(f"db.{cfg.node_id}")
+    me = load_identity(cfg, Role.DB)
+
+    discovery = Discovery(cfg, me, transport=PeerClient())
+    node = DBNode(cfg, discovery)            # carga el WAL y reconstruye el estado antes de aceptar tráfico
+    app = create_db_app(node)
+
+    def server() -> None:
+        try:
+            serve(app, cfg)
+        except BaseException:
+            log.exception("falló el servidor HTTP")
+        log.error("el servidor HTTP se ha parado: termino el proceso")
+        os._exit(1)
+
+    threading.Thread(target=server, name="http", daemon=True).start()
+    discovery.start()
+    node.start()
+    log.info("escuchando en %s:%d (anunciado como %s)", cfg.api_host, cfg.api_port, me.address)
+
+    def stop() -> None:
+        node.stop()
+        discovery.stop()
+
+    run_until_signal(stop)
 
 
 if __name__ == "__main__":
