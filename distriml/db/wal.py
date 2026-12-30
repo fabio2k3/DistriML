@@ -241,6 +241,14 @@ class WALStore:
         self._entries: dict[EntryId, WALEntry] = {}   # en orden de escritura
         self._fields: dict[EntryId, list[str]] = {}
         self._max_counter: dict[tuple[str, str], int] = {}
+        self._subscribers: list = []
+
+    def subscribe(self, callback) -> None:
+        """Registra `callback(entry)`, que se llama con cada entrada NUEVA escrita con `append` (no con las que
+        se leen del disco en `load`). Se ejecuta dentro del cierre del almacén: debe ser rápida y no escribir en él.
+        Lo usa la sincronización para mantener su conjunto de entradas al día en O(1)."""
+        with self._lock:
+            self._subscribers.append(callback)
 
     # ------------------------------------------------------------------ lectura
     def load(self) -> list[WALEntry]:
@@ -338,7 +346,10 @@ class WALStore:
                 self._rollback(fd)
                 raise
             self._size += len(row)
-            self._remember(self._normalized(fields), fields)
+            stored = self._normalized(fields)
+            self._remember(stored, fields)
+            for callback in self._subscribers:
+                callback(stored)
             return True
 
     def close(self) -> None:
