@@ -5,7 +5,7 @@ Construye la aplicación FastAPI de un nodo DB juntando:
   * las rutas de worker (`common/routes.py`: /worker/*), que llaman a los métodos de worker del `DBNode`;
   * el router de artefactos de `storage/artifact_router.py`;
   * la ruta /node/hello de `Discovery.handle_hello`;
-  * las rutas /peer/* de sync, WALAppend, lease, voto y reenvío al CA (Hitos 2 y 3: todavía no hay ninguna).
+  * las rutas /peer/* (digest, summary, pushpull ya; WALAppend, lease, voto y reenvío al CA: DB-5/7/8).
 
 Los errores de las rutas de worker usan el mismo formato que la API del cliente (`ContractError.to_body()`), que
 `RemoteDB` interpreta en el otro extremo.
@@ -72,11 +72,31 @@ def worker_router(node: DBNode) -> APIRouter:
     return router
 
 
+def peer_router(node: DBNode) -> APIRouter:
+    """Rutas /peer/* de sincronización (DB-4). WALAppend, lease, voto y reenvío llegan con DB-5/DB-7/DB-8."""
+    router = APIRouter()
+
+    @router.post(routes.PEER_DIGEST)
+    def digest(body: dict = Body(...)):
+        return node.sync.handle_digest(body)
+
+    @router.post(routes.PEER_SUMMARY)
+    def summary(body: dict = Body(...)):
+        return node.sync.handle_summary(body)
+
+    @router.post(routes.PEER_PUSHPULL)
+    def pushpull(body: dict = Body(...)):
+        return node.sync.handle_pushpull(body)
+
+    return router
+
+
 def create_db_app(node: DBNode, *, artifact_router: Callable = create_artifact_router) -> FastAPI:
     """Aplicación de un nodo DB. `artifact_router` se inyecta en las pruebas mientras `storage/artifact_router.py`
     (WD-7) no esté hecho: con el stub actual, arrancar un nodo falla de forma explícita aquí."""
     app = create_app(node)                       # API del cliente + manejadores de error del contrato
     app.include_router(worker_router(node))
+    app.include_router(peer_router(node))
     app.include_router(artifact_router(node.store))
     app.include_router(hello_router(node.discovery))
     return app
