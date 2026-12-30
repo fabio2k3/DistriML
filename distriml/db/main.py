@@ -19,6 +19,7 @@ from distriml.common.transport import PeerClient
 from distriml.db.node import DBNode
 from distriml.db.peer_api import create_db_app
 from distriml.discovery.discovery import Discovery
+from distriml.db.inference import InferenceService      
 
 
 def main() -> None:
@@ -29,6 +30,7 @@ def main() -> None:
 
     discovery = Discovery(cfg, me, transport=PeerClient())
     node = DBNode(cfg, discovery)            # carga el WAL y reconstruye el estado antes de aceptar tráfico
+    node.inference = InferenceService(node)  # ← nueva
     app = create_db_app(node)
 
     def server() -> None:
