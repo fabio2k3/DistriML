@@ -279,3 +279,34 @@ def test_main_keeps_the_incarnation_across_restarts(tmp_path):
     cfg = dataclasses.replace(Config(), data_dir=tmp_path, node_id="db-9")
     first = load_identity(cfg, Role.DB)
     assert load_identity(cfg, Role.DB).incarnation == first.incarnation
+
+
+# ----------------------------------------------------------------------------------------------- /peer/* (DB-4)
+def _digest(node_id="db-9", root="0" * 64):
+    return {"node_id": node_id, "incarnation": "i9", "term": 0, "root_hash": root, "ca_address": None,
+            "stats_delta": {}}
+
+
+def test_peer_digest_summary_pushpull_over_http(node, http):
+    r = http.post("/peer/digest", json=_digest()).json()
+    assert r["result"] == "ack" and r["node_id"] == node.node_id
+    assert http.post("/peer/digest", json=_digest(root="f" * 64)).json()["result"] == "need"
+    assert http.post("/peer/summary", json={"watermark": {}, "gaps": {}}).json() == node.entries.summary()
+    out = http.post("/peer/pushpull", json={"entries": [], "summary": {"watermark": {}, "gaps": {}}}).json()
+    assert out["more"] is False and out["entries"] == []
+
+
+def test_peer_routes_reject_bad_bodies(http):
+    assert http.post("/peer/digest", json={"node_id": "x"}).status_code == 400
+    assert http.post("/peer/pushpull", json={"entries": 3}).status_code == 400
+
+
+def test_node_entry_set_tracks_own_writes_and_peer_ingest(node, http):
+    from tests.helpers.wal_sim import SimNode, dataset
+    from distriml.db import wal as W
+    e = SimNode("db-9").create(W.DATASET_CREATED, dataset("ds-peer", sha="c" * 64))
+    before = node.entries.root_hash()
+    http.post("/peer/pushpull", json={"entries": [e.to_dict()], "summary": None})
+    assert e.entry_id in node.entries and node.entries.root_hash() != before
+    out = http.post("/peer/pushpull", json={"entries": [], "summary": {"watermark": {}, "gaps": {}}}).json()
+    assert [x["entry_id"] for x in out["entries"]] == [list(e.entry_id)] or len(out["entries"]) == 1
