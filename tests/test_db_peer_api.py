@@ -216,9 +216,14 @@ def test_artifacts_are_served_from_the_node_store(http, node):
     assert http.get(f"/artifacts/{sha}").content == b"hola"
 
 
-def test_the_default_artifact_router_is_still_the_wd7_stub(node):
-    with pytest.raises(NotImplementedError):
-        create_db_app(node)
+def test_the_default_app_serves_artifacts_with_the_real_router(node):
+    from fastapi.testclient import TestClient
+    sha = ids.sha256_hex(b"real")
+    c = TestClient(create_db_app(node))
+    assert c.put(f"/artifacts/{sha}", content=b"real").json() == {"stored": True}
+    assert c.get(f"/artifacts/{sha}").content == b"real"
+    assert c.head(f"/artifacts/{sha}").status_code == 200
+    assert c.head(f"/artifacts/{ids.sha256_hex(b'nada')}").status_code == 404
 
 
 # ------------------------------------------------------------------------------------------ main
