@@ -492,7 +492,12 @@ class DerivedState:
 
     def batch(self, job_id: str, batch_idx: int) -> dict | None:
         """El batch canónico `batch_idx` del job, o None."""
-        return next((r for r in self.batches(job_id) if r["batch_idx"] == batch_idx), None)
+        with self._lock:                        # solo se copia esa fila: un job puede tener miles de batches
+            j = self._jobs.get(job_id)
+            if j is None:
+                return None
+            return copy.deepcopy(next((r for r in j["batches"] if r["batch_idx"] == batch_idx
+                                       and r["estado"] == C.BATCH_CONFIRMED), None))
 
     def pending_jobs(self) -> list[dict]:
         """Jobs en PENDIENTE (con su next_batch y la base desde la que continuar), en orden de llegada.
