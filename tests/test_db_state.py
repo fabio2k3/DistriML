@@ -858,3 +858,47 @@ def test_when_an_attempt_has_several_ordinary_revocations_the_earliest_one_is_th
     j = build(*es).job(JID)
     assert (j["attempts_count"], j["lost_count"], j["unstarted_count"]) == (1, 0, 0)
     assert j["attempts"][0]["revoke_reason"] == C.WORKER_ERROR
+
+
+# ----------------------------------------------------------------------------------------------- batch()
+def _job_with_two_chains():
+    """a1 confirma 1..3 y cae; a2 parte de (a1, 2) y confirma 3..4: el 3 de a1 queda descartado."""
+    n = SimNode("db-1")
+    st = DerivedState()
+    for op, payload in [(W.DATASET_CREATED, dataset()), (W.JOB_CREATED, job(total=5)),
+                        (W.JOB_ASSIGNED, assign("a1")), *[(W.BATCH_CONFIRMED, batch("a1", k)) for k in (1, 2, 3)],
+                        (W.ATTEMPT_REVOKED, revoke("a1")), (W.JOB_ASSIGNED, assign("a2", base=("a1", 2))),
+                        *[(W.BATCH_CONFIRMED, batch("a2", k)) for k in (3, 4)]]:
+        st.apply(n.create(op, payload))
+    return st
+
+
+def test_batch_returns_the_canonical_row_and_agrees_with_batches():
+    st = _job_with_two_chains()
+    assert len(st.batches("job-1", include_discarded=True)) == 5
+    assert [st.batch("job-1", k) for k in (1, 2, 3, 4)] == st.batches("job-1")
+    assert st.batch("job-1", 3)["attempt_id"] == "a2"            # no el batch 3 descartado de a1
+    assert st.batch("job-1", 5) is None and st.batch("otro", 1) is None
+
+
+def test_batch_returns_a_copy():
+    st = _job_with_two_chains()
+    st.batch("job-1", 1)["metrics"]["n"] = 999
+    assert st.batch("job-1", 1)["metrics"]["n"] == 1
+
+
+def test_batch_copies_a_single_row_however_long_the_job_is(monkeypatch):
+    """Se llama en cada checkpoint: copiar el job entero hacía que cada batch costara más que el anterior."""
+    import copy as copy_module
+    from distriml.db import state as state_module
+    st = _job_with_two_chains()
+    copied = []
+
+    class Spy:
+        @staticmethod
+        def deepcopy(value):
+            copied.append(value)
+            return copy_module.deepcopy(value)
+    monkeypatch.setattr(state_module, "copy", Spy)
+    st.batch("job-1", 2)
+    assert len(copied) == 1 and isinstance(copied[0], dict)
